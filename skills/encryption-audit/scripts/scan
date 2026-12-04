@@ -30,7 +30,7 @@ import rules as RL  # noqa: E402
 import sarif_lib  # noqa: E402
 from secret_names import is_secret_name  # noqa: E402
 
-SKILL_VERSION = "0.3.1"
+SKILL_VERSION = "0.3.2"
 SKIP_DIRS = {".git", "__pycache__", ".encryption-audit", ".tox", ".mypy_cache"}
 # Skipped by default, and listed in the report: vendored or generated folders.
 VENDORED_DIRS = {"node_modules", "vendor", "third_party", "third-party", "bower_components", "dist", "build", "target",

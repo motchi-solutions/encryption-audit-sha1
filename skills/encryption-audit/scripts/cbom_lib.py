@@ -3,7 +3,7 @@ import uuid
 
 import rules as RL
 
-SKILL_VERSION = "0.3.1"
+SKILL_VERSION = "0.3.2"
 
 PRIMITIVE = {"key-exchange": "key-agree", "signature": "signature", "symmetric": "block-cipher", "hash": "hash",
              "mac": "mac", "password-hash": "kdf", "rng": "drbg", "public-key": "pke", "token": "signature"}

@@ -9,7 +9,7 @@ It explains what each finding means for your setup, tests it, and can migrate it
 With `--audit` it goes further than inventory: it hunts for crypto **misuse** (nonce reuse, JWT algorithm confusion, skipped verification, weak randomness, key handling, padding oracles and more), has every claim checked by a fresh reviewer, and keeps a coverage ledger so a report never says "covered" without evidence.
 It works with any AI coding agent that reads Agent Skills, and it has a read-only mode (`--ci`) that runs in a pipeline without any agent.
 
-License: [AGPL-3.0](LICENSE). Changes: [CHANGELOG.md](CHANGELOG.md). Status: version 0.3.1, an early release. Please read the [limits](#limits) before you rely on it.
+License: [AGPL-3.0](LICENSE). Changes: [CHANGELOG.md](CHANGELOG.md). Status: version 0.3.2, an early release. Please read the [limits](#limits) before you rely on it.
 
 ## Install
 
@@ -24,6 +24,8 @@ claude plugin install encryption-audit@encryption-audit-skill
 
 You can also type `/plugin marketplace add motchi-solutions/encryption-audit` and `/plugin install encryption-audit@encryption-audit-skill` inside Claude Code.
 
+This installs straight from this repository. A listing in Claude's own plugin directory is not live yet: the submission is in review and waiting on Anthropic's organization verification. Until it is approved, use this route or one of the routes below.
+
 **`npx skills`** (the open [skills](https://www.npmjs.com/package/skills) installer; needs Node.js 22.20 or newer; tested with Node 26.14 and skills 1.10.1)
 
 ```
@@ -35,10 +37,10 @@ Add `--agent claude-code`, `--agent codex` or `--agent cursor` to choose where i
 **GitHub CLI** (`gh skill` is a **preview** feature and may change; tested with gh 2.104.0)
 
 ```
-gh skill install motchi-solutions/encryption-audit encryption-audit@v0.3.1
+gh skill install motchi-solutions/encryption-audit encryption-audit@v0.3.2
 ```
 
-Change `v0.3.1` to the release you want. It installs for the agent you choose with `--agent`, at project or user scope (`--scope`).
+Change `v0.3.2` to the release you want. It installs for the agent you choose with `--agent`, at project or user scope (`--scope`).
 
 **By hand, from a release** (tested)
 

@@ -4,6 +4,15 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-04
+
+### Changed
+- The release workflow now also fails if the tagged commit is not on `main`, so a tag cannot point at an unmerged branch commit.
+- The README says that the Claude plugin directory listing is not live yet and is waiting on Anthropic's organization verification, and points to the install routes that work today.
+
+### Added
+- A `sync-mirror` workflow copies the skill files of each release to a read-only SHA-1 mirror, `motchi-solutions/encryption-audit-sha1`, for tools that cannot read SHA-256 Git repositories (such as the Claude plugin directory). It needs the repository secret `MIRROR_DEPLOY_KEY`.
+
 ## [0.3.1] - 2026-12-04
 
 ### Added
@@ -103,7 +112,8 @@ All notable changes to this project are written here. The format follows [Keep a
 - `--migrate --live` and live `--test` handshakes were not exercised against real systems.
 - Some vendor and standards facts are marked VERIFY.
 
-[Unreleased]: https://github.com/motchi-solutions/encryption-audit/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/motchi-solutions/encryption-audit/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/motchi-solutions/encryption-audit/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/motchi-solutions/encryption-audit/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/motchi-solutions/encryption-audit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/motchi-solutions/encryption-audit/compare/v0.1.1...v0.2.0
