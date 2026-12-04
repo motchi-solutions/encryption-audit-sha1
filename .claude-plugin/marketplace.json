@@ -1,0 +1,14 @@
+{
+  "name": "encryption-audit-skill",
+  "owner": {
+    "name": "motchi-solutions"
+  },
+  "description": "Agent skill that audits the encryption in your code and systems, hunts for crypto misuse, and migrates it to post-quantum-safe standards.",
+  "plugins": [
+    {
+      "name": "encryption-audit",
+      "source": ".",
+      "description": "Audit the encryption in your code and systems: inventory it, hunt for crypto misuse with independent verification, test it, and migrate to current and post-quantum-safe standards."
+    }
+  ]
+}
