@@ -7,6 +7,8 @@ Python 3.7+ standard library only. No network.
 """
 import re
 
+from public_values import is_public_test_value, is_reserved_host
+
 WEAK = "WEAK"
 QV = "QUANTUM-VULNERABLE"
 SAFE = "SAFE"
@@ -40,7 +42,7 @@ CTX_SEC = r"(?i)(token|\btok\b|secret|key|password|passwd|nonce|salt|session|otp
 class Rule(object):
     def __init__(self, rid, eco, globs, pattern, cls, kind, algo, purpose, fix, conf="High",
                  ctx=None, ctx_file=None, life=None, cat=None, fam=None, sens=False,
-                 mapper=None, prio=None, flags=(), excl=(), neg=None):
+                 mapper=None, prio=None, flags=(), excl=(), neg=None, prev=None):
         self.id = rid
         self.eco = eco
         self.globs = tuple(globs)
@@ -61,6 +63,7 @@ class Rule(object):
         self.prio = prio
         self.flags = tuple(flags)
         self.excl = tuple(excl)  # file name globs this rule must not read
+        self.prev = re.compile(prev) if prev else None  # must match in the 5 lines before (or on) the hit line
         self.neg = re.compile(neg) if neg else None  # a line that matches this is not a hit (for example 'we replaced MD5')
 
 
@@ -243,13 +246,26 @@ R("COM-RSA-SMALL", C, ALLCODE + IACF + ("*.properties",),
   r"(?i)(\b(modulusLength|key_?size|key_?bits|rsa_?bits)\b[\"']?\s*[:=]\s*(?P<bits>512|768|1024)\b|GenerateKey\([^,()]+,\s*(?P<bits2>512|768|1024)\)|\.initialize\(\s*(?P<bits3>512|768|1024)\s*\))",
   WEAK, "public-key", "RSA/DH/DSA (under 2048 bits)", "Key size under 2048 bits", "Use RSA 3072+ or move to ECDSA/ML-DSA", conf="Medium")
 R("COM-HARDCODED-KEY", C, ALLCODE + CONF + ("*.sh", "*.xml", "*.env"),
-  r"(?i)(?<![A-Za-z0-9])(secret|api[_-]?key|private[_-]?key|encryption[_-]?key|aes[_-]?key|hmac[_-]?key|signing[_-]?key|master[_-]?key)\w*[\"']?\s*[:=]\s*[\"'][A-Za-z0-9+/=_\-]{16,}[\"']",
-  WEAK, "key-material", "Hardcoded key or secret", "A key or secret value is written in the source", "Move it to a secret manager or KMS and rotate it", conf="Medium", sens=True)
+  r"(?i)(?<![A-Za-z0-9])(secret|api[_-]?key|private[_-]?key|encryption[_-]?key|aes[_-]?key|hmac[_-]?key|signing[_-]?key|master[_-]?key)\w*[\"']?\s*[:=]\s*[\"'](?P<val>[A-Za-z0-9+/=_\-]{16,})[\"']",
+  WEAK, "key-material", "Hardcoded key or secret", "A key or secret value is written in the source", "Move it to a secret manager or KMS and rotate it", conf="Medium", sens=True,
+  mapper=lambda m, rule: None if is_public_test_value(m.group("val")) else {})
 R("COM-STATIC-IV", C, ALLCODE,
   r"(?i)\b(iv|nonce)\b\s*[:=]\s*(?:b|Buffer\.from\()?\(?[\"'][^\"']{8,}[\"']|\b(iv|nonce)\b\s*=\s*(?:bytes\(\d+\)|Buffer\.alloc\(\d+\)|new byte\[\d+\])",
   WEAK, "symmetric", "Static or zero IV/nonce", "A fixed IV or nonce breaks the security of most modes", "Generate a fresh random IV or nonce for every message", conf="Medium", sens=True)
 R("COM-FASTHASH-PW", C, ALLCODE, r"(?i)\b(md5|sha1|sha-?256|sha-?512)\w*\(.{0,40}(password|passwd|pwd)", WEAK, "password-hash",
   "Fast hash used for passwords", "Passwords hashed with a fast general-purpose hash", "Use Argon2id, with rehash-on-login", conf="Medium", fam="fastHash", cat="pw")
+R("COM-UNKEYED-HASH-GUESSABLE", C, ALLCODE,
+  r"(?i)(?:\b(?:sha-?\d{1,3}|md5)\w*|hashlib\.\w+|createHash|digest|sum\d{3}|(?P<upd>\.update))\s*\(\s*[^)\n]{0,60}?(?:\bip\b|\w*ip_?addr\w*|\w*client_?ip\w*|\w*remote_?(?:addr|ip)\w*|\w*forwarded[_-]?for\w*|\w*e-?mail\w*|\w*phone\w*|\w*msisdn\w*|\bssn\b|\w*date_?of_?birth\w*|\bdob\b)",
+  UNK, "hash", "Unkeyed hash of a guessable value",
+  "An IP address, email address, phone number or similar is hashed with a plain hash and no secret key. A small input space can be reversed by trying every value (all IPv4 addresses take minutes)",
+  "Use HMAC-SHA-256 with a secret key kept in a secret manager, or do not store the identifier at all. A salt stored next to the hash does not help", conf="Medium",
+  prev=r"(?i)(createHash|hashlib|MessageDigest|\\bsha-?\\d|\\bmd5|digest)", neg=r"(?i)(hmac|pepper|keyed|argon|bcrypt|scrypt|pbkdf|gravatar|secret)")
+R("COM-UNKEYED-HASH-INDIRECT", C, ALLCODE,
+  r"(?i)(?:\.update\(\s*(?P<arg1>[A-Za-z_]\w*(?:\.\w+)*)\s*\)|hashlib\.(?:sha\d+|md5|sha1|blake2[bs])\(\s*(?P<arg2>[A-Za-z_]\w*(?:\.\w+)*)(?:\.encode\([^)]*\))?\s*\)|sha\d+\.Sum\d+\(\[\]byte\(\s*(?P<arg3>[A-Za-z_]\w*)\s*\)\)|\.digest\(\s*(?P<arg4>[A-Za-z_]\w*)(?:\.getBytes\([^)]*\))?\s*\))",
+  UNK, "hash", "Unkeyed hash of a variable that may hold an IP or email",
+  "A variable is hashed with a plain hash and no key, and the code nearby or the file name points to an IP address, email, phone number or rate-limit key (for example a rate-limit identifier). Few possible inputs means an attacker can hash them all and reverse the result",
+  "Check what the variable holds. If it is an IP, email or phone number, use HMAC-SHA-256 with a secret key kept in a secret manager. If it can be a fallback without the key, make the key required in production", conf="Low",
+  prev=r"(?i)(createHash|hashlib|MessageDigest|\bsha-?\d|\bmd5|digest)", neg=r"(?i)(hmac|pepper|keyed|argon|bcrypt|scrypt|pbkdf|gravatar|secret)")
 R("COM-PBKDF2-LOWITER", C, ALLCODE, r"(?i)\biterations?\b\s*[:=]\s*(?:\d{1,4}|[1-9]\d{4})\b(?!\d)", WEAK, "password-hash",
   "Low KDF iteration count", "Password or key derivation with a low iteration count", "Use Argon2id, or PBKDF2-HMAC-SHA256 with 600000+ iterations (OWASP, checked 2026-12-03)",
   conf="Low", ctx=r"(?i)(pbkdf2|kdf|derive|password)", fam="pbkdf2", cat="pw")
@@ -498,8 +514,9 @@ R("DB-TLS-OFF", D, ANYCFG, r"(?i)\b(?:useSSL|requireSSL|ssl|tls|sslEnabled|encry
 R("DB-TLS-INSECURE", D, ANYCFG, r"(?i)\b(?:tlsInsecure|tlsAllowInvalidCertificates|tlsAllowInvalidHostnames|TrustServerCertificate|verifyServerCertificate)\s*[=:]\s*[\"']?(?:true|yes|false)\b", WEAK, "tls-config",
   "Database certificate checks off", "Server certificate checking is turned off",
   "Trust the real CA instead", conf="Medium", ctx=r"(?i)(?:tlsInsecure|tlsAllowInvalid\w+|TrustServerCertificate)\s*[=:]\s*[\"']?(?:true|yes)|verifyServerCertificate\s*[=:]\s*[\"']?false")
-R("DB-PLAIN-SCHEME", D, ANYCFG, r"(?i)\b(?:redis|amqp|ldap|ftp|mqtt)://[^\s\"'/]*?(?!localhost|127\.0\.0\.1|\[::1\])[A-Za-z0-9.-]+\.[A-Za-z]{2,}", WEAK, "tls-config", "Plain-text service URL",
-  "A service URL without TLS (redis, amqp, ldap, ftp, mqtt) points to a non-local host", "Use rediss://, amqps://, ldaps://, sftp:// or mqtts://", conf="Medium")
+R("DB-PLAIN-SCHEME", D, ANYCFG, r"(?i)\b(?:redis|amqp|ldap|ftp|mqtt)://(?:[^\s\"'/@]*@)?(?P<host>[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,})", WEAK, "tls-config", "Plain-text service URL",
+  "A service URL without TLS (redis, amqp, ldap, ftp, mqtt) points to a non-local host", "Use rediss://, amqps://, ldaps://, sftp:// or mqtts://", conf="Medium",
+  mapper=lambda m, rule: None if is_reserved_host(m.group("host")) else {})
 
 # ================================================================ IaC, Kubernetes and service mesh
 I = "iac"
@@ -610,6 +627,12 @@ R("DOC-MISMATCH", DC, ("__derived__",), r"(?!)", UNK, "other", "Docs and code di
 RULE_BY_ID = {r.id: r for r in RULES}
 assert len(RULE_BY_ID) == len(RULES), "duplicate rule id"
 
+
+# A catalog or README that lists this skill repeats its description ("scans for RSA, ECC ..."). That is not a claim
+# about the project's own crypto. Keyed to this skill's name and distinctive phrases, never to generic words,
+# so a line such as "our auth service signs with RSA" is still read as a claim.
+SELF_DESC = re.compile(r"(?i)encryption-audit|Audit the encryption and cryptography|crypto-misuse audit|"
+                       r"scans? for RSA, ECC, TLS settings|ML-KEM, ML-DSA, hybrid TLS|migrates to current and post-quantum-safe standards")
 
 # Release notes and change logs describe the past ("we moved from MD5 to SHA-256"). They are not claims about today.
 CHANGELOG_GLOBS = ("changelog*", "changes*", "history*", "news*", "release-notes*", "releases*")

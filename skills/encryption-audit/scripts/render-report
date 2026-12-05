@@ -9,6 +9,7 @@ fill in owners, and add context from the real system (see references/implication
 import argparse
 import datetime
 import json
+import re
 import sys
 
 PRI = {"P1": 0, "P2": 1, "P3": 2, "P4": 3, "review": 4, "none": 5}
@@ -103,10 +104,13 @@ def main():
     L += ["# Encryption audit report", "",
           "Scan of this folder. Commit: `%s`. Date: %s. Tool: %s." % (doc.get("commit") or "none", day.isoformat(), doc["tool"]), "",
           "## 1. Summary", ""]
-    L += ["- Total findings: **%d**" % s["total"]]
+    claims_all = [f for f in fs if "doc-claim" in f["flags"]]
+    L += ["- Total findings: **%d** (%d in code and config, %d are claims found in docs, listed in section 5)" % (s["total"], len(code), len(claims_all))]
     for c in CLASS_ORDER:
-        if s["by_class"].get(c):
-            L.append("- %s: %d" % (c, s["by_class"][c]))
+        n_code = sum(1 for f in code if f["class"] == c)
+        n_doc = sum(1 for f in claims_all if f["class"] == c)
+        if n_code or n_doc:
+            L.append("- %s: %d in code and config%s" % (c, n_code, (", %d in docs" % n_doc) if n_doc else ""))
     inc = [f for f in fs if "possible-incident" in f["flags"]]
     if inc:
         L += ["", "**Possible incident:** %d private key, keystore or secret file(s) are in this folder. Treat them as exposed until a person confirms. Paths are in section 3." % len(inc)]
@@ -122,6 +126,8 @@ def main():
     weak = [f for f in code if f["class"] == "WEAK"]
     if weak:
         L += table([[f["id"], loc(f), f["algorithm"], f["confidence"], f["fix"]] for f in weak], ["ID", "Where", "What", "Confidence", "Fix"]) + [""]
+        if len(weak) > 25:
+            L.append("Plain-words impact is written for the first 25 of %d WEAK findings. The table above lists all of them." % len(weak))
         for f in weak[:25]:
             im = IMPACT.get(f["kind"], IMPACT["other"])
             L.append("- **%s** protects %s. Because it is WEAK, an attacker may be able to break it today without a quantum computer (general harm: %s). It depends on %s. If it changes: %s." % (f["id"], im[0], im[1], im[2], im[3]))
@@ -151,6 +157,9 @@ def main():
     L.append("%d doc claim(s) read, %d mismatch(es)." % (len(claims), len(mm)))
     if mm:
         L += [""] + table([[f["id"], loc(f), f.get("details", {}).get("detail", "")] for f in mm], ["ID", "Doc location", "Mismatch"])
+    if claims:
+        L += ["", "Every doc claim read (claims never fail `--ci`):", ""]
+        L += table([[f["id"], loc(f), f["class"], f["algorithm"]] for f in claims], ["ID", "Doc location", "Class", "Claim"])
     L += ["", "## 6. Crypto-agility check", "",
           "This is what the files show. Items marked unknown need a person or a live check.", ""]
     cfg_files = sum(1 for f in code if f["file"].lower().endswith((".conf", ".cfg", ".yaml", ".yml", ".tf", ".json", ".toml", ".properties")))
@@ -176,6 +185,8 @@ def main():
     rk = sorted([f for f in code if f["class"] in ("WEAK", "QUANTUM-VULNERABLE")],
                 key=lambda f: (EXPO.get(f["exposure"], 2), PRI.get(f["priority"], 9), f["file"], f["line"]))
     L += table([[f["id"], loc(f), f["exposure"], f["priority"], f["algorithm"]] for f in rk[:40]], ["ID", "Where", "Exposure", "Priority", "What"]) + [""]
+    if len(rk) > 40:
+        L += ["...and %d more WEAK or QUANTUM-VULNERABLE findings. The appendix lists any that appear nowhere else." % (len(rk) - 40), ""]
     L += ["## 10. Compliance mapping", "",
           "Guidance only. Not a compliance assessment or legal advice. IDs are explained in references/compliance-mapping.md.", ""]
     refs = {}
@@ -211,7 +222,7 @@ def main():
     L += table([[u["what"], u["settled_by"]] for u in doc["unknowns"]], ["What is unknown", "What would settle it"])
     unk = [f for f in code if f["class"] == "UNKNOWN"]
     if unk:
-        L += ["", "%d finding(s) have class UNKNOWN: %s." % (len(unk), ", ".join(f["id"] for f in unk[:15]))]
+        L += ["", "%d finding(s) have class UNKNOWN: %s." % (len(unk), ", ".join(f["id"] for f in unk))]
     L += ["", "## 13. Plan", "", "Dates count from the scan date. Owners are blank: assign a person or team to each row.", ""]
     rows = []
     for p in ("P1", "P2", "P3", "P4", "review"):
@@ -219,6 +230,15 @@ def main():
         if n:
             rows.append([PLAN_LABEL[p], p, n, (day + datetime.timedelta(days=PLAN_DAYS[p])).isoformat(), "unassigned"])
     L += table(rows, ["Step", "Priority", "Findings", "Target date", "Owner"]) + [""]
+    # Every finding counted in section 1 must appear in the body. SAFE and PQ-READY findings, and anything cut from a
+    # list above, go in this appendix so a count never refers to a finding the reader cannot find.
+    body = "\n".join(L)
+    ids_in_body = set(re.findall(r"\bF-\d{4}\b", body))
+    rest = [f for f in fs if f["id"] not in ids_in_body]
+    if rest:
+        L += ["", "## Appendix: other findings", "",
+              "These findings are counted in section 1 but are not listed in an earlier section (SAFE, PQ-READY, no action needed, or cut from a long list).", ""]
+        L += table([[f["id"], loc(f), f["class"], f["priority"], f["algorithm"]] for f in rest], ["ID", "Where", "Class", "Priority", "What"]) + [""]
     text = "\n".join(L) + "\n"
     if a.out:
         with open(a.out, "w", encoding="utf-8", newline="\n") as fh:

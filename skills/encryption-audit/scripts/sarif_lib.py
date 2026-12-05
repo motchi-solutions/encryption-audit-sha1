@@ -1,7 +1,7 @@
 """SARIF 2.1.0 builder for encryption-audit. Python 3.7+ standard library only. No network."""
 import rules as RL
 
-SKILL_VERSION = "0.3.2"
+SKILL_VERSION = "0.4.0"
 LEVEL = {RL.WEAK: "error", RL.QV: "warning", RL.UNK: "note"}
 
 

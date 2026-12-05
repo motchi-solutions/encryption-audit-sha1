@@ -33,7 +33,7 @@ Notes:
 | `controlled_by` | `user` (you choose it) or `vendor` (they do). |
 | `exposure` | Can an attacker record this path: `public-internet`, `private-network`, `local`, or `unknown`. The scanner guesses from file names. Treat the guess as Low confidence. |
 | `priority` | P1 to P4, `review`, or `none`. |
-| `flags` | `possible-incident`, `needs-openssl`, `doc-claim`, `doc-mismatch`, `test-code` (the finding is in test code: reported, but it does not fail `--ci` unless `--include-tests` is given). |
+| `flags` | `possible-incident`, `needs-openssl`, `doc-claim`, `doc-mismatch`, `test-code` (the finding is in test code: reported, but it does not fail `--ci` unless `--include-tests` is given), `non-security-context` (MD5 or SHA-1 next to words like etag, cache, checksum, idempotency key or UUID v5 and next to no security word: the class stays WEAK, so `--ci` still counts it, but priority drops to `review` and confidence to Low. Accept it with an ignore entry that names a reason and an owner). |
 | `confidence` | High: read from code or config. Medium: read from docs, or a pattern that may be a false hit. Low: inferred. |
 | `fix` | The change to make. |
 
@@ -45,6 +45,10 @@ Work in this order:
 2. **P2: key exchange that protects data which must stay secret past about 2030.** This is "record now, decrypt later". An attacker can store traffic today and decrypt it when quantum computers arrive. Key exchange and RSA or EC keys whose use is unknown land here.
 3. **P3: long-lived signing keys and CAs.** Root and intermediate CAs, code-signing keys, SSH host keys, firmware keys.
 4. **P4: short-lived tokens and signatures.** JWTs that expire in minutes or hours, passkey logins. An attacker needs the quantum computer *before* the token expires, so these are lowest.
+
+The scanner sets priority from class and kind. Public test values are not reported as hardcoded keys: the documented Cloudflare Turnstile test keys and values that are one repeated character (see `scripts/public_values.py`). Reserved hosts (`example.com` and similar) are not reported as plain-text service URLs or third parties. A doc line that repeats this skill's own description is not read as a claim about your crypto.
+
+A plain hash (SHA-256 included) of an IP address, email address or phone number is not SAFE: it can be reversed by trying every value. The scanner reports it as `COM-UNKEYED-HASH-GUESSABLE` (UNKNOWN, review) and drops the SAFE finding next to it. The scanner also reports `COM-UNKEYED-HASH-INDIRECT` (Low confidence) when the hashed value is a variable such as `rateIdentifier` or `id` and the nearby lines, the variable name or the file name point to an IP, email, phone number or rate limit. It does not follow a variable through other functions, so it only sees the common shapes, so a reader must still look for it (attack class C-01, and the hunting prompt in [hunting.md](full-audit/hunting.md)).
 
 The scanner sets priority from class and kind. A person may move a finding up when the data lifetime or exposure says so. Say why in the report.
 

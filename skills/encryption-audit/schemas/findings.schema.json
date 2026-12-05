@@ -359,7 +359,8 @@
               "needs-openssl",
               "doc-claim",
               "doc-mismatch",
-              "test-code"
+              "test-code",
+              "non-security-context"
             ]
           }
         },

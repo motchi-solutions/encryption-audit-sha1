@@ -28,19 +28,11 @@ import cbom_lib  # noqa: E402
 import compliance_map as CM  # noqa: E402
 import rules as RL  # noqa: E402
 import sarif_lib  # noqa: E402
-from secret_names import is_secret_name  # noqa: E402
+from secret_names import is_secret_name  # noqa: E402,F401
+from public_values import is_reserved_host  # noqa: E402
+from walk_lib import (AGENT_TOOL_DIRS, GENERATED_NAME, SKIP_DIRS, TOOL_OUTPUT_DIRS, VENDORED_DIRS, is_own_skill, walk_files)  # noqa: E402,F401
 
-SKILL_VERSION = "0.3.2"
-SKIP_DIRS = {".git", "__pycache__", ".encryption-audit", ".tox", ".mypy_cache"}
-# Skipped by default, and listed in the report: vendored or generated folders.
-VENDORED_DIRS = {"node_modules", "vendor", "third_party", "third-party", "bower_components", "dist", "build", "target",
-                 ".venv", "venv", "Pods", ".gradle",
-                 # build output of common frameworks: compiled copies of dependencies, not the project's own code
-                 ".next", ".nuxt", ".svelte-kit", ".turbo", ".vercel", ".angular", ".parcel-cache", ".output"}
-# Folders where coding agents keep installed skills and rules. Their reference text talks about cryptography
-# but is not code the project ships, so scanning it only adds documentation noise.
-AGENT_TOOL_DIRS = {".agents", ".cursor", ".codex", ".gemini", ".windsurf"}
-GENERATED_NAME = re.compile(r"(?i)(\.min\.(js|css)$|_pb2(_grpc)?\.py$|\.pb\.go$|\.generated\.|\.g\.dart$|\.designer\.cs$)")
+SKILL_VERSION = "0.4.0"
 GENERATED_HEAD = re.compile(r"(?i)(do not edit|code generated|@generated)")
 # A security word in a function signature a few lines above counts as context for a context-bound rule.
 DECL = re.compile(r"(?i)^\s*((export|async|public|private|protected|static|internal)\s+)*(def|function|func|fn|sub)\b|^\s*(public|private|protected|static|internal)\b[^=]*\(")
@@ -56,10 +48,6 @@ LOCKFILES = {"package.json", "package-lock.json", "composer.lock", "poetry.lock"
 URL_SKIP_NAMES = {"package-lock.json", "yarn.lock", "composer.lock", "poetry.lock", "cargo.lock", "go.sum",
                   "gemfile.lock", "pnpm-lock.yaml", "pom.xml"}
 URL_RX = re.compile(r"(?:https?|wss?|grpcs?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|mqtts?|ldaps?|ftps?|sftp|smtps?)://(?:[^\s/@\"']*@)?(?P<host>[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,})(?::\d+)?")
-URL_IGNORE = re.compile(r"(?i)(^|\.)(w3\.org|xmlsoap\.org|schemas\.\w+\.\w+|apache\.org|json-schema\.org|purl\.org|ietf\.org|"
-                        r"cyclonedx\.org|openxmlformats\.org|sun\.com|gnu\.org|localhost|example\.(com|org|net|invalid)|"
-                        r"[a-z0-9-]+\.(local|internal|localhost|example|invalid)|npmjs\.org|pypi\.org|pythonhosted\.org|"
-                        r"golang\.org|crates\.io|rubygems\.org|maven\.org|yarnpkg\.com)$")
 
 CRYPTO_LIBS = {
     "npm": {"node-forge", "jsonwebtoken", "jose", "bcrypt", "bcryptjs", "argon2", "tweetnacl", "libsodium-wrappers",
@@ -97,15 +85,39 @@ GENERIC_ECOS = ("common", "tls-config")
 LIFE_PRIORITY_KINDS = ("key-exchange", "public-key", "tls-config", "protocol")
 
 
-def is_own_skill(folder):
-    """True for a folder that holds this skill's own SKILL.md. When the skill is copied into a project, its rule tables
-    and docs name every weak algorithm on purpose and must not be scanned as the project's code."""
-    try:
-        with open(os.path.join(folder, "SKILL.md"), encoding="utf-8", errors="replace") as fh:
-            head = fh.read(600)
-    except OSError:
+NONSEC_WORDS = re.compile(r"(?i)(idempoten\w*|uuid[-_ ]?v?5|\bretry\b|etag|e-tag|cache|checksum|check_sum|dedup\w*|content[-_ ]?hash|file[-_ ]?hash|cache[-_ ]?bust\w*|asset[-_ ]?hash|bundle[-_ ]?hash)")
+SEC_WORDS = re.compile(r"(?i)(password|passwd|pwd|token|secret|sign(?:ature|ing)?\b|\bauth\w*|verif\w*|hmac|csrf|session|\botp\b|cert\w*|credential|api[_-]?key|nonce|\bsalt\b|login)")
+
+
+def non_security_hash(rel, lines, i):
+    """True when MD5 or SHA-1 sits next to words like etag, cache or checksum and next to no security word.
+    Looks at the file name, the hit line and the five lines before it. Any security word wins, so the finding stays high priority."""
+    window = rel + "\n" + "\n".join(lines[max(0, i - 6):i])  # this line and the five before it
+    return bool(NONSEC_WORDS.search(window)) and not SEC_WORDS.search(window)
+
+
+# Words that say a hashed variable holds something an attacker can enumerate (an address, a rate-limit key).
+GUESSABLE_WORDS = re.compile(r"(?i)(\bips?\b|ip_?addr|client_?ip|remote_?(addr|ip)|forwarded[_-]?for|e-?mail|phone|msisdn|rate[-_ ]?(limit|key|identifier)|ratelimit|throttl|\bssn\b|date_?of_?birth|\bdob\b)")
+# A hashed variable with one of these names is content, a key or a secret, not an identifier of a person.
+BENIGN_ARGS = {"body", "data", "buf", "buffer", "content", "contents", "file", "payload", "chunk", "bytes", "text", "html", "css",
+               "src", "source", "key", "token", "secret", "password", "pass", "passwd", "salt", "nonce", "namespace", "state", "code", "verifier"}
+
+
+def indirect_hash_is_guessable(rel, lines, i, arg):
+    """For `hash(variable)`: true when the variable's own name, the file name or the 25 lines before the call point to
+    an IP, email, phone number or rate-limit key. The reader still has to confirm it (confidence Low)."""
+    if not arg or arg.split(".")[-1].lower() in BENIGN_ARGS:
         return False
-    return bool(re.search(r"(?m)^name:\s*encryption-audit\s*$", head))
+    window = rel + "\n" + arg + "\n" + "\n".join(lines[max(0, i - 26):i])
+    return bool(GUESSABLE_WORDS.search(window))
+
+
+def never_open_name(base, rel):
+    """True for files the scanner only notes and never reads: env files (but not .example, .sample, .template, .dist copies),
+    known secret-store file names and a cloud credentials file."""
+    is_env = base in (".env", ".envrc") or base.startswith(".env.") or base.endswith(".env")
+    return (is_env and not base.endswith((".example", ".sample", ".template", ".dist"))) \
+        or base in SECRET_FILE_NAMES or (base == "credentials" and "/.aws/" in "/" + rel)
 
 
 def which_openssl(disabled):
@@ -187,6 +199,7 @@ class Scanner(object):
         self.file_rules = {}
         self.line_rules = [r for r in RL.RULES if "__file_only__" not in r.globs and "__derived__" not in r.globs]
         self.skipped = []
+        self.secret_opened = []  # files with secret-looking names that were opened (no --skip-secret-files)
         self.only = None  # set of relative paths when --since is used
         self.today = datetime.date.today()
         self.ignore_entries = []
@@ -198,42 +211,19 @@ class Scanner(object):
             self.skipped.append({"path": rel, "reason": reason})
 
     # ------------------------------------------------------------ walking
+    def _note_skip(self, rel, reason):
+        # with --since only changed files matter, so a skipped file that did not change is not listed
+        if self.only is None or rel.endswith("/") or rel in self.only:
+            self.skip(rel, reason)
+
     def files(self):
-        """Returns a list of (chunk, path). A chunk is a top-level folder, or '.' for files in the root."""
+        """Returns a list of (chunk, path). A chunk is a top-level folder, or '.' for files in the root.
+        The skip rules live in walk_lib, which seed-ledger also uses."""
         out = []
-        for d, dirs, names in os.walk(self.root):
-            keep = []
-            for x in sorted(dirs):
-                full = os.path.join(d, x)
-                if os.path.islink(full):
-                    self.skip(self.rel(full), "symbolic link (never followed)")
-                    continue
-                if x in SKIP_DIRS or x in self.extra_skip or (self.out and os.path.abspath(full) == self.out):
-                    continue
-                if is_own_skill(full):
-                    self.skip(self.rel(full) + "/", "this skill's own files")
-                    continue
-                if x in VENDORED_DIRS:
-                    self.skip(self.rel(full) + "/", "vendored or generated folder")
-                    continue
-                if x in AGENT_TOOL_DIRS or (x == "skills" and os.path.basename(d) == ".claude"):
-                    self.skip(self.rel(full) + "/", "coding-agent skills and rules folder (not project code)")
-                    continue
-                keep.append(x)
-            dirs[:] = keep
-            for n in sorted(names):
-                p = os.path.join(d, n)
-                rel = self.rel(p)
-                if os.path.islink(p):
-                    self.skip(rel, "symbolic link (never followed)")
-                    continue
-                if self.only is not None and rel not in self.only:
-                    continue
-                if self.skip_secrets and is_secret_name(rel):
-                    self.skip(rel, "secret-looking file name (never opened: --skip-secret-files)")
-                    continue
-                chunk = rel.split("/")[0] if "/" in rel else "."
-                out.append((chunk, p))
+        for rel, p in walk_files(self.root, self.out, self.extra_skip, self.skip_secrets, self._note_skip):
+            if self.only is not None and rel not in self.only:
+                continue
+            out.append((rel.split("/")[0] if "/" in rel else ".", p))
         out.sort(key=lambda t: (t[0], self.rel(t[1])))
         return out
 
@@ -271,7 +261,7 @@ class Scanner(object):
             purpose=rule.purpose, kind=kind, algorithm=algo, key_size=bits, cls=cls,
             data_protected=DATA_BY_KIND.get(kind, "unknown"), data_lifetime="unknown", controlled_by="user",
             exposure=guess_exposure(rel),
-            priority=("review" if "doc-claim" in fl and cls != RL.UNK else priority_for(cls, kind, life, incident, rule.prio)),
+            priority=("review" if "doc-claim" in fl and cls != RL.UNK else priority_for(cls, kind, life, incident, over.get("prio") or rule.prio)),
             confidence=over.get("conf", rule.conf), fix=over.get("fix", rule.fix), evidence=ev, flags=sorted(set(fl)),
             details=d, _cat=rule.cat, _fam=fam))
 
@@ -331,9 +321,7 @@ class Scanner(object):
         rel = self.rel(path)
         ext = os.path.splitext(base)[1]
         # files we only note, never read
-        is_env = base in (".env", ".envrc") or base.startswith(".env.") or base.endswith(".env")
-        if (is_env and not base.endswith((".example", ".sample", ".template", ".dist"))) \
-                or base in SECRET_FILE_NAMES or (base == "credentials" and "/.aws/" in "/" + rel):
+        if never_open_name(base, rel):
             self.add(RL.RULE_BY_ID["SM-SECRET-FILE"], rel, 0, details={"note": "contents not read"})
             return
         if GENERATED_NAME.search(base):
@@ -359,6 +347,8 @@ class Scanner(object):
             else:
                 self.skip(rel, "binary file")
             return
+        if is_secret_name(rel):
+            self.secret_opened.append(rel)
         text = data.decode("utf-8", "replace")
         lines = text.splitlines()
         if GENERATED_HEAD.search("\n".join(lines[:5])):
@@ -388,6 +378,11 @@ class Scanner(object):
                     continue
                 if r.neg is not None and r.neg.search(ln):
                     continue
+                if r.eco == "docs" and (RL.SELF_DESC.search(ln) or (i > 1 and RL.SELF_DESC.search(lines[i - 2]))):
+                    continue  # this skill's own description, copied into a catalog or README
+                    continue
+                if r.prev is not None and not (r.prev.search(ln) or r.prev.search("\n".join(lines[max(0, i - 6):i - 1]))):
+                    continue
                 if r.ctx is not None and not r.ctx.search(ln) and not r.ctx.search("\n".join(x for x in lines[max(0, i - 4):i - 1] if DECL.search(x))):
                     continue
                 over = {}
@@ -399,6 +394,13 @@ class Scanner(object):
                     if mo is None:
                         continue
                     over.update(mo)
+                if r.kind == "hash" and r.cls == RL.WEAK and r.eco != "docs" and re.search(r"MD5|SHA-1", r.algo) and non_security_hash(rel, lines, i):
+                    over.update({"prio": "review", "conf": "Low", "flags": ["non-security-context"],
+                                 "fix": "If this only makes cache keys, ETags or file checksums, accept it with an ignore entry (reason and owner). Prefer SHA-256 anyway"})
+                if r.id == "COM-UNKEYED-HASH-INDIRECT":
+                    arg = next((v for k, v in gd.items() if k.startswith("arg") and v), "")
+                    if not indirect_hash_is_guessable(rel, lines, i, arg):
+                        continue
                 if r.id == "KEY-CERT":
                     self.cert(r, rel, i, lines)
                     continue
@@ -420,7 +422,7 @@ class Scanner(object):
             if base not in URL_SKIP_NAMES and not self.is_doc(base):
                 for um in URL_RX.finditer(ln):
                     host = um.group("host").lower().rstrip(".")
-                    if URL_IGNORE.search(host):
+                    if is_reserved_host(host):
                         continue
                     ent = self.third.setdefault(host, set())
                     ent.add(rel)
@@ -663,6 +665,18 @@ class Scanner(object):
         for f in uniq:
             if f["cls"] == RL.QV and f["kind"] in ("public-key", "key-exchange") and (f["file"], f["line"], f["kind"]) in weak_at:
                 drop.add(id(f))
+        direct_at = {(f["file"], f["line"]) for f in uniq if f["rule_id"] == "COM-UNKEYED-HASH-GUESSABLE"}
+        for f in uniq:
+            if f["rule_id"] == "COM-UNKEYED-HASH-INDIRECT" and (f["file"], f["line"]) in direct_at:
+                drop.add(id(f))  # the direct rule already reports this line
+        unkeyed = {}
+        for f in uniq:
+            if f["rule_id"] in ("COM-UNKEYED-HASH-GUESSABLE", "COM-UNKEYED-HASH-INDIRECT") and id(f) not in drop:
+                unkeyed.setdefault(f["file"], []).append(f["line"])
+        for f in uniq:
+            # a plain SHA-2 on a guessable value is not SAFE: drop that finding when the unkeyed-hash finding is on the same line or a few lines below
+            if f["cls"] == RL.SAFE and f["kind"] == "hash" and any(0 <= n - f["line"] <= 5 for n in unkeyed.get(f["file"], [])):
+                drop.add(id(f))
         uniq = [f for f in uniq if id(f) not in drop]
         uniq.sort(key=lambda f: (f["file"], f["line"], f["rule_id"], f["algorithm"]))
         findings = []
@@ -852,6 +866,32 @@ def evaluate(doc, fail_on, include_tests=False):
     return (1 if hit else 0), len(weak), len(qv)
 
 
+def ci_excluded(doc, fail_on, include_tests):
+    """What --ci saw but did not count, so the one `ci:` line never hides a WEAK or QUANTUM-VULNERABLE finding silently."""
+    want = (RL.WEAK,) if fail_on == "weak" else (RL.WEAK, RL.QV)
+    tests = docs = existing = 0
+    for f in doc["findings"]:
+        if f["class"] not in want:
+            continue
+        if "status" in f and f["status"] != "new":
+            existing += 1
+        elif "doc-claim" in f["flags"]:
+            docs += 1
+        elif "test-code" in f["flags"] and not include_tests:
+            tests += 1
+    return tests, docs, existing
+
+
+def list_secret_files(folder, extra_skip):
+    """Names only. Nothing is opened. The agent shows this list and asks the user before any scan that may open them."""
+    found = []
+    for rel, _p in walk_files(os.path.abspath(folder), None, extra_skip, False, None):
+        base = os.path.basename(rel).lower()
+        if never_open_name(base, rel) or is_secret_name(rel):
+            found.append(rel)
+    return found
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="encryption-audit scanner (read-only)")
     ap.add_argument("folder")
@@ -862,6 +902,9 @@ def main(argv=None):
     ap.add_argument("--suggest-ignore", action="store_true",
                     help="also write suggested-ignore.json: draft ignore entries (reason, owner and expiry left empty) for a person to review")
     ap.add_argument("--skip-dir", action="append", default=[])
+    ap.add_argument("--list-secret-files", action="store_true",
+                    help="print the names of files that look like secrets (env files, keys, credentials) and exit. Nothing is opened. "
+                         "Ask the user before a scan that may open them")
     ap.add_argument("--ci", action="store_true", help="non-interactive; exit 1 if findings reach --fail-on")
     ap.add_argument("--fail-on", choices=("weak", "new-qv", "qv"), default="weak")
     ap.add_argument("--baseline", default=None, help="an earlier findings.json; only new findings count")
@@ -878,6 +921,12 @@ def main(argv=None):
     if not os.path.isdir(a.folder):
         print("error: folder not found: %s" % a.folder, file=sys.stderr)
         return 2
+    if a.list_secret_files:
+        names = list_secret_files(a.folder, a.skip_dir)
+        print("secret-looking files (names only, never opened): %d" % len(names))
+        for n in names:
+            print("  " + n)
+        return 0
     sc = Scanner(a.folder, a.out, a.no_openssl, a.skip_dir, a.skip_secret_files)
     try:
         sc.today = datetime.date(*[int(x) for x in a.today.split("-")]) if a.today else datetime.date.today()
@@ -923,8 +972,14 @@ def main(argv=None):
         print("baseline: %(new)d new, %(existing)d existing, %(fixed)d fixed" % doc["baseline"])
     if s["ignore_expired"]:
         print("note: %d ignore entr%s expired and the findings are reported again" % (s["ignore_expired"], "y has" if s["ignore_expired"] == 1 else "ies have"))
+    if sc.secret_opened:
+        print("note: %d file(s) with secret-looking names were opened (env files never are). List them with --list-secret-files; "
+              "use --skip-secret-files to never open them" % len(sc.secret_opened))
     if a.ci:
         code, nweak, nqv = evaluate(doc, a.fail_on, a.include_tests)
+        t_ex, d_ex, e_ex = ci_excluded(doc, a.fail_on, a.include_tests)
+        if t_ex or d_ex or e_ex:
+            print("ci: not counted: %d in test code (add --include-tests to count them), %d doc claim(s), %d already in the baseline" % (t_ex, d_ex, e_ex))
         print("ci: %s (fail-on %s; counted: %d WEAK, %d QUANTUM-VULNERABLE%s)" % (
             "FAIL" if code else "pass", a.fail_on, nweak, nqv, ", new only" if sc.baseline is not None else ""))
         return code

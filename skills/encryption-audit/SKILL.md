@@ -65,7 +65,7 @@ The scanner shows **where** crypto is. The audit decides **whether it can be att
 
 ## `--ci`
 
-Run only the script: `python3 scripts/scan <folder> --out <out> --ci [--fail-on ...] [--baseline ...]`. It is deterministic and needs no agent. **Pass or fail comes from the script's exit code alone** (0 pass, 1 findings at or above the threshold, 2 error). You may add judgement to the report, but never change the result. Details: [references/ci-mode.md](references/ci-mode.md).
+Run only the script: `python3 scripts/scan <folder> --out <out> --ci [--fail-on ...] [--baseline ...]`. It is deterministic and needs no agent. **Pass or fail comes from the script's exit code alone** (0 pass, 1 findings at or above the threshold, 2 error). `--ci` does not count findings in test code or claims in docs unless you add `--include-tests`, so a normal scan can show WEAK findings while `--ci` exits 0. The `ci:` lines say how many were not counted. You may add judgement to the report, but never change the result. Details: [references/ci-mode.md](references/ci-mode.md).
 
 ## Step 1. Preflight (modes that edit files)
 
@@ -73,9 +73,13 @@ For `--migrate --guided`, `--auto`, `--live`, run `sh scripts/preflight <mode> <
 
 ## Step 2. Scan (`--scan`)
 
+**First, look for secret files by name, and ask.** Run `python3 scripts/scan <repo-or-path> --list-secret-files`. It prints names only and opens nothing. Env files are never opened by the scanner, but other secret-looking files (keys, keystores, credentials, `.npmrc`, `*.tfvars`) are opened by default, because that is how a committed private key is found. If the list is not empty, show it to the user and ask once: scan with `--skip-secret-files` (**recommended**: those files are listed as skipped, and a committed private key in one of them is then not reported), or let the scanner open them. If the user does not answer, or you cannot ask (a pipeline, a delegated agent), use `--skip-secret-files`. Never open them yourself.
+
 ```
 python3 scripts/scan <repo-or-path> --out <out> --skip-secret-files
 ```
+
+Leave the flag off only after the user said yes. The scanner prints a note when it opened secret-named files.
 
 It writes `findings.json` ([schema](schemas/findings.schema.json)), `cbom.json` (CycloneDX 1.7) and `results.sarif` (SARIF 2.1.0). Classes and priorities: [references/classification.md](references/classification.md). Large repos, `--since` and `--resume`: [references/large-repos.md](references/large-repos.md). The ignore file `.encryption-audit-ignore` is read automatically: [references/ignore-file.md](references/ignore-file.md). Ignored items are never dropped silently: list them in the report.
 

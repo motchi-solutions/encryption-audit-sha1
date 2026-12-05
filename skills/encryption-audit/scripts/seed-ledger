@@ -4,7 +4,7 @@
 Usage: seed-ledger <findings.json> --repo <folder> [--profile quick|standard|deep] [--prior old-ledger.json]
                    [--scope PATH ...] --out coverage-ledger.json
 Makes one unit per subsystem x attack class (x lifecycle for key management in `deep`). The rules are fixed, so two
-runs on the same findings give the same ledger. Every subsystem with code gets a C-00 sweep unit, so a place where
+runs on the same findings give the same ledger. Every subsystem with code gets a C-00 sweep unit (files the scanner skips, such as .next, .vscode, test-results and .agents, never become units), so a place where
 the scanner found nothing is still looked at. Paths outside --scope become out_of_scope units, never covered ones.
 """
 import hashlib
@@ -14,11 +14,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ledger_lib as L  # noqa: E402
+from walk_lib import path_in_skipped_dir, walk_files  # noqa: E402
 
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".java", ".kt", ".kts", ".cs", ".rs", ".c", ".h",
             ".cc", ".cpp", ".hpp", ".php", ".rb", ".swift", ".dart", ".scala", ".tf", ".bicep", ".yaml", ".yml", ".conf",
             ".toml", ".properties", ".json", ".sh"}
-SKIP = {".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__", ".encryption-audit", "Pods"}
 GROUP_DIRS = {"packages", "apps", "services", "libs", "modules", "crates", "cmd", "plugins"}
 KIND_CLASSES = {
     "key-exchange": ("C-10", "C-11", "C-14"), "public-key": ("C-07", "C-11", "C-14"), "signature": ("C-04", "C-11", "C-14"),
@@ -102,7 +102,7 @@ def main(argv):
 
     for f in doc.get("findings", []):
         p = f.get("file", "")
-        if not L.safe_rel_path(p):
+        if not L.safe_rel_path(p) or path_in_skipped_dir(p):
             continue
         sub = subsystem(p)
         subs.add(sub)
@@ -113,17 +113,17 @@ def main(argv):
         if f.get("class") == "QUANTUM-VULNERABLE":
             need(sub, "C-14", p)
     repo = os.path.realpath(repo)
-    for d, dirs, names in os.walk(repo):
-        dirs[:] = sorted(x for x in dirs if x not in SKIP and not os.path.islink(os.path.join(d, x)))
-        for n in sorted(names):
-            if os.path.splitext(n)[1].lower() in CODE_EXT and not os.path.islink(os.path.join(d, n)):
-                rel = os.path.relpath(os.path.join(d, n), repo).replace(os.sep, "/")
-                sub = subsystem(rel)
-                subs.add(sub)
-                if os.path.splitext(n)[1].lower() in SRC_EXT:
-                    src_subs.add(sub)
-                if len(want.setdefault((sub, "C-00"), set())) < 25:
-                    want[(sub, "C-00")].add(rel)
+    # Same skip rules as the scanner (walk_lib), and secret-looking file names are never listed as work to read.
+    for rel, _full in walk_files(repo, skip_secrets=True):
+        ext = os.path.splitext(rel)[1].lower()
+        if ext not in CODE_EXT:
+            continue
+        sub = subsystem(rel)
+        subs.add(sub)
+        if ext in SRC_EXT:
+            src_subs.add(sub)
+        if len(want.setdefault((sub, "C-00"), set())) < 25:
+            want[(sub, "C-00")].add(rel)
     for sub in sorted(src_subs):
         for c in ALWAYS:
             want.setdefault((sub, c), set())

@@ -11,6 +11,7 @@ Assign units from the ledger. A hunter takes a small set of units (about one sub
 5. Its own `agent_id`, and its `scratch/` and `artifacts/` folders. It writes nowhere else.
 6. The candidate gate (below) and the result format (below).
 7. The method: trace each secret from where it is created to every place it is used; for each use, ask the class's deciding question; look for a second path to the same operation that skips the check (a different handler, a batch or admin route, a retry, a legacy format, a debug flag); read the strongest control that would stop the attack before you call it a problem.
+8. A scanner rating of SAFE is not a clearance. For every hash call, ask what the input is. If it is an IP address, email, phone number, date of birth or ID, a plain SHA-2 of it is reversible by brute force and needs a secret key (HMAC). The scanner flags only common shapes (`COM-UNKEYED-HASH-GUESSABLE`), so read the code for the rest.
 
 ## Candidate gate
 
